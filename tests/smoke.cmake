@@ -1,0 +1,39 @@
+set(mesh "${CMAKE_CURRENT_LIST_DIR}/../data/square.obj")
+set(output "${CMAKE_CURRENT_BINARY_DIR}/smoke")
+file(MAKE_DIRECTORY "${output}")
+set(field "${output}/square_miq.fra")
+set(first "${output}/square_miq.obj")
+set(second "${output}/reloaded.obj")
+file(REMOVE "${field}" "${first}" "${second}")
+
+execute_process(
+    COMMAND "${CLI}" --in-mesh "${mesh}" --out-mesh "${output}" --out-cross "${output}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+file(STRINGS "${field}" frames)
+list(LENGTH frames count)
+if(NOT count EQUAL 4)
+    message(FATAL_ERROR "Expected four frames, got ${count}")
+endif()
+
+execute_process(
+    COMMAND "${CLI}" --in-mesh "${mesh}" --in-cross "${field}" --relax-bdy -s 12 --out-mesh "${second}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+foreach(obj IN ITEMS "${first}" "${second}")
+    file(STRINGS "${obj}" uv REGEX "^vt [-+0-9.eE]+ [-+0-9.eE]+")
+    file(STRINGS "${obj}" faces REGEX "^f [0-9]+/[0-9]+ [0-9]+/[0-9]+ [0-9]+/[0-9]+")
+    list(LENGTH faces count)
+    if(NOT uv OR NOT count EQUAL 4)
+        message(FATAL_ERROR "Expected UV coordinates and four textured triangles in ${obj}")
+    endif()
+endforeach()
+
+file(WRITE "${output}/short.fra" "1 0 0 0 1 0\n")
+execute_process(
+    COMMAND "${CLI}" --in-mesh "${mesh}" --in-cross "${output}/short.fra"
+    RESULT_VARIABLE result
+)
+if(NOT result STREQUAL "1")
+    message(FATAL_ERROR "Expected a clean failure for an incomplete field, got ${result}")
+endif()
