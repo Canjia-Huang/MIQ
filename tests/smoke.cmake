@@ -1,8 +1,9 @@
-set(mesh "${CMAKE_CURRENT_LIST_DIR}/../data/square.obj")
+set(mesh "${CMAKE_CURRENT_LIST_DIR}/../data/fandisk.geogram")
+set(expected_faces 12946)
 set(output "${CMAKE_CURRENT_BINARY_DIR}/smoke")
 file(MAKE_DIRECTORY "${output}")
-set(field "${output}/square_miq.fra")
-set(first "${output}/square_miq.obj")
+set(field "${output}/fandisk_miq.fra")
+set(first "${output}/fandisk_miq.obj")
 set(second "${output}/reloaded.obj")
 file(REMOVE "${field}" "${first}" "${second}")
 
@@ -12,20 +13,20 @@ execute_process(
 )
 file(STRINGS "${field}" frames)
 list(LENGTH frames count)
-if(NOT count EQUAL 4)
-    message(FATAL_ERROR "Expected four frames, got ${count}")
+if(NOT count EQUAL expected_faces)
+    message(FATAL_ERROR "Expected ${expected_faces} frames, got ${count}")
 endif()
 
 execute_process(
-    COMMAND "${CLI}" --in-mesh "${mesh}" --in-cross "${field}" --relax-bdy -s 12 --out-mesh "${second}"
+    COMMAND "${CLI}" --in-mesh "${mesh}" --in-cross "${field}" -s 40 --out-mesh "${second}"
     COMMAND_ERROR_IS_FATAL ANY
 )
 foreach(obj IN ITEMS "${first}" "${second}")
     file(STRINGS "${obj}" uv REGEX "^vt [-+0-9.eE]+ [-+0-9.eE]+")
     file(STRINGS "${obj}" faces REGEX "^f [0-9]+/[0-9]+ [0-9]+/[0-9]+ [0-9]+/[0-9]+")
     list(LENGTH faces count)
-    if(NOT uv OR NOT count EQUAL 4)
-        message(FATAL_ERROR "Expected UV coordinates and four textured triangles in ${obj}")
+    if(NOT uv OR NOT count EQUAL expected_faces)
+        message(FATAL_ERROR "Expected UV coordinates and ${expected_faces} textured triangles in ${obj}")
     endif()
 endforeach()
 

@@ -2,7 +2,15 @@
 
 [![Build and test](https://github.com/Canjia-Huang/MIQ/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Canjia-Huang/MIQ/actions/workflows/ci.yml)
 
-MIQ computes a mixed-integer UV parameterization of a surface mesh using [Geolio](https://github.com/Canjia-Huang/geolio). The output OBJ contains triangles with texture coordinates. Extracting quadrilaterals from the UV grid is a separate step.
+This project is a command-line wrapper around libigl’s original Mixed-Integer Quadrangulation (MIQ) implementation. Starting with version 2.6.0, libigl no longer includes MIQ following the [removal of its CoMISo module](https://github.com/libigl/libigl/pull/2384). [Geolio](https://github.com/Canjia-Huang/geolio) retains the original implementation with only minor changes to the core algorithm.
+
+For copyright and licensing information, see the notices in [libigl’s original MIQ source files](https://github.com/libigl/libigl/tree/v2.5.0/include/igl/copyleft/comiso).
+
+The CLI computes a mixed-integer UV parameterization of a surface mesh. The output OBJ contains triangles with texture coordinates. Extracting quadrilaterals from the UV grid is a separate step.
+
+| Input mesh | Cross field | Parametrization |
+| :---: | :---: | :---: |
+| ![Input mesh](.assets/input_mesh.png) | ![Cross field](.assets/cross_field.png) | ![Parametrization](.assets/parametrization.png) |
 
 ## Build and test
 
@@ -23,17 +31,17 @@ The CLI links to `Geolio::geolio`. CMake loads Geolio's dependencies and library
 
 ## Usage
 
-Compute a cross field and parameterize the included four-triangle square.
+Compute a cross field and parameterize the included Fandisk model (12,946 triangles).
 
 ```sh
-./build/bin/MIQ --in-mesh data/square.obj --out-mesh build --out-cross build
+./build/bin/MIQ --in-mesh data/fandisk.geogram --out-mesh build --out-cross build
 ```
 
-Reuse the saved field with a different grid scale and a free boundary.
+Reuse the saved field with a different grid scale.
 
 ```sh
-./build/bin/MIQ --in-mesh data/square.obj --in-cross build/square_miq.fra \
-  --relax-bdy -s 12 --out-mesh build/relaxed.obj
+./build/bin/MIQ --in-mesh data/fandisk.geogram --in-cross build/fandisk_miq.fra \
+  -s 40 --out-mesh build/fandisk_s40.obj
 ```
 
 | Option | Behavior |

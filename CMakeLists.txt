@@ -27,7 +27,7 @@ target_link_libraries(MIQ PRIVATE Geolio::geolio)
 include(CTest)
 if(BUILD_TESTING)
     add_test(NAME help COMMAND MIQ --help)
-    add_test(NAME invalid_scale COMMAND MIQ --in-mesh "${CMAKE_CURRENT_SOURCE_DIR}/data/square.obj" -s 0)
+    add_test(NAME invalid_scale COMMAND MIQ --in-mesh "${CMAKE_CURRENT_SOURCE_DIR}/data/fandisk.geogram" -s 0)
     set_tests_properties(invalid_scale PROPERTIES WILL_FAIL TRUE)
     add_test(NAME parameterization COMMAND "${CMAKE_COMMAND}"
         "-DCLI=$<TARGET_FILE:MIQ>" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke.cmake")
