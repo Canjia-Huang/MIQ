@@ -3,9 +3,9 @@ set(expected_faces 12946)
 set(output "${CMAKE_CURRENT_BINARY_DIR}/smoke")
 file(MAKE_DIRECTORY "${output}")
 set(field "${output}/fandisk_miq.fra")
-set(first "${output}/fandisk_miq.obj")
+set(first "${output}/fandisk.obj")
 set(second "${output}/reloaded.obj")
-set(optimized "${output}/fandisk_optimized_miq.obj")
+set(optimized "${output}/optimized/fandisk.obj")
 file(REMOVE "${field}" "${first}" "${second}" "${optimized}")
 
 execute_process(
@@ -23,7 +23,7 @@ execute_process(
     COMMAND_ERROR_IS_FATAL ANY
 )
 execute_process(
-    COMMAND "${OPTIMIZED}" -i "${mesh}" -f "${field}" -o "${output}"
+    COMMAND "${OPTIMIZED}" -i "${mesh}" -f "${field}" -o "${output}/optimized/"
     COMMAND_ERROR_IS_FATAL ANY
 )
 foreach(obj IN ITEMS "${first}" "${second}" "${optimized}")

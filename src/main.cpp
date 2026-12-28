@@ -27,9 +27,11 @@ constexpr auto program = "MIQ";
 constexpr auto suffix = "_miq";
 #endif
 
-static fs::path output_path(fs::path path, const fs::path& input, const char* extension) {
-    if (!path.empty() && (fs::is_directory(path) || !path.has_filename()))
-        path /= input.stem().string() + suffix + extension;
+static fs::path mesh_output_path(fs::path path, const fs::path& input) {
+    if (path.empty() || fs::is_directory(path) || !path.has_filename()) {
+        path /= input.stem();
+        path += ".obj";
+    }
     return path;
 }
 
@@ -74,7 +76,8 @@ int main(int argc, char** argv) try {
     app.add_option("-i,--in-mesh,--i-mesh", input, "Surface mesh")->required()->check(CLI::ExistingFile);
     app.add_option("-f,--in-cross,--i-cross,--in-fra", field, "FRA per triangle (default: compute 4-RoSy)")
         ->check(CLI::ExistingFile);
-    app.add_option("-o,--out,--out-mesh,--o-mesh", output, "Textured mesh file or directory");
+    app.add_option("-o,--out,--out-mesh,--o-mesh", output,
+                   "Mesh file or directory. Geogram uses explicit filenames as given. Default: <input stem>.obj");
     app.add_option("--out-cross,--o-cross", field_output, "FRA file or directory");
     app.add_option("-s,--scale", scale, "Positive gradient multiplier relative to the bounding-box diagonal")
         ->capture_default_str();
@@ -111,10 +114,12 @@ int main(int argc, char** argv) try {
     if (!std::isfinite(weight) || weight < 0)
         throw std::invalid_argument("Distortion weight must be finite and nonnegative.");
 #endif
-    const auto obj = output_path(output, input, ".obj");
-    const auto fra = output_path(field_output, input, ".fra");
-    if (same_file(obj, input) || same_file(obj, field) || same_file(fra, input) || same_file(fra, field) ||
-        same_file(obj, fra))
+    const auto mesh_path = mesh_output_path(output, input);
+    fs::path fra(field_output);
+    if (!fra.empty() && (fs::is_directory(fra) || !fra.has_filename()))
+        fra /= fs::path(input).stem().string() + suffix + ".fra";
+    if (same_file(mesh_path, input) || same_file(mesh_path, field) || same_file(fra, input) || same_file(fra, field) ||
+        same_file(mesh_path, fra))
         throw std::invalid_argument("Outputs must be distinct from each other and from the inputs.");
 
     GEO::initialize(GEO::GEOGRAM_INSTALL_ALL);
@@ -182,14 +187,12 @@ int main(int argc, char** argv) try {
               << "\nRMS stretch error: " << quality.rms_distortion
               << "\nMaximum stretch error: " << quality.max_distortion << '\n';
 
-    for (const auto& path : {obj, fra})
+    for (const auto& path : {mesh_path, fra})
         if (path.has_parent_path())
             fs::create_directories(path.parent_path());
-    if (!obj.empty()) {
-        if (!mesh.save(obj.string()))
-            throw std::runtime_error("Cannot save " + obj.string());
-        std::cout << "Saved " << obj.string() << '\n';
-    }
+    if (!mesh.save(mesh_path.string()))
+        throw std::runtime_error("Cannot save " + mesh_path.string());
+    std::cout << "Saved " << mesh_path.string() << '\n';
     if (!fra.empty()) {
         std::vector<double> frames;
         solver.get_cross_field(frames);

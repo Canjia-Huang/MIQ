@@ -37,7 +37,7 @@ Compute a 4-RoSy field on Fandisk (12,946 triangles) and save both outputs. Reus
 
 ```sh
 ./build/bin/MIQ -i data/fandisk.geogram -o build --out-cross build
-./build/bin/OptimizedMIQ -i data/fandisk.geogram -f build/fandisk_miq.fra -o build
+./build/bin/OptimizedMIQ -i data/fandisk.geogram -f build/fandisk_miq.fra -o build/optimized.geogram
 ```
 
 For integer seam translations without boundary alignment, use the grid mode.
@@ -53,10 +53,22 @@ For integer seam translations without boundary alignment, use the grid mode.
 | --- | --- |
 | `-i`, `--in-mesh`, `--i-mesh` | Required nonempty, consistently oriented 2D or 3D manifold surface. Polygonal faces are triangulated before solving. |
 | `-f`, `--in-cross`, `--i-cross`, `--in-fra` | Optional FRA in post-triangulation face order. Supply one row per triangle with at least two XYZ axes. MIQ uses the first two. Without a file, Geolio computes a 4-RoSy field constrained by sharp features or the first edge of face zero. |
-| `-o`, `--out`, `--out-mesh`, `--o-mesh` | Save the mesh with per-corner `tex_coord` pairs. Choose a format supporting UVs, such as OBJ. |
+| `-o`, `--out`, `--out-mesh`, `--o-mesh` | Pass explicit filenames unchanged to Geogram. Use OBJ or Geogram to preserve per-corner UVs. |
 | `--out-cross`, `--o-cross` | Save the field before matching as six numbers per triangle in U.x U.y U.z V.x V.y V.z order. |
 
-Both outputs are optional. An existing directory or a path ending in a directory separator uses the input stem plus `_miq` or `_optimized_miq` and the extension `.obj` or `.fra`. Explicit filenames are used as supplied. Missing parent directories are created. Outputs must be distinct from the inputs and each other.
+Both solvers save a mesh on every successful run. The examples below use `-i data/fandisk.geogram`.
+
+| Argument | Mesh written |
+| --- | --- |
+| Omit `--out` | `fandisk.obj` in the working directory |
+| `--out results` (existing directory) or `--out results/` | `results/fandisk.obj` |
+| `--out results/map` | `results/map` (Geogram may reject a missing extension) |
+| `--out map.obj` or `--out map.geogram` | The specified file |
+| `--out map.mesh` | `map.mesh` |
+
+Geogram selects the writer from the filename extension. Some formats discard UVs. Missing parent directories are created. Both solvers use the same default mesh name, so choose different paths to retain both results. If the destination would overwrite the input mesh or field, the command fails. For example, use `-i model.obj -o mapped.obj` when the input is in the working directory.
+
+`--out-cross` remains optional. A directory uses the input stem plus `_miq.fra` or `_optimized_miq.fra`. Explicit field filenames are used as supplied. The field and mesh destinations must be distinct.
 
 ### Constraints and rounding
 
