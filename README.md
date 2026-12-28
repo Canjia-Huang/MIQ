@@ -2,11 +2,12 @@
 
 [![Build and test](https://github.com/Canjia-Huang/MIQ/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Canjia-Huang/MIQ/actions/workflows/ci.yml)
 
-This project is a command-line wrapper around libigl’s original Mixed-Integer Quadrangulation (MIQ) implementation. Starting with version 2.6.0, libigl no longer includes MIQ following the [removal of its CoMISo module](https://github.com/libigl/libigl/pull/2384). [Geolio](https://github.com/Canjia-Huang/geolio) retains the original implementation with only minor changes to the core algorithm.
+This project builds two command-line tools for surface UV parameterization using [Geolio](https://github.com/Canjia-Huang/geolio/tree/895750ee44a49329729043eb8fd659f1b085ae64/src/geolio/MIQ).
 
-For copyright and licensing information, see the notices in [libigl’s original MIQ source files](https://github.com/libigl/libigl/tree/v2.5.0/include/igl/copyleft/comiso).
+- **MIQ** fits UV gradients to a cross field with quarter-turn transitions across seams.
+- **OptimizedMIQ** also adjusts boundary corners and performs continuous symmetric Dirichlet optimization before integer fitting.
 
-The CLI computes a mixed-integer UV parameterization of a surface mesh. The output OBJ contains triangles with texture coordinates. Extracting quadrilaterals from the UV grid is a separate step.
+Both write per-corner texture coordinates on triangles. Extracting quadrilaterals from the UV grid is a separate step.
 
 | Input mesh | Cross field | Parametrization |
 | :---: | :---: | :---: |
@@ -16,42 +17,74 @@ The CLI computes a mixed-integer UV parameterization of a surface mesh. The outp
 
 Use CMake 3.30 or later, a C++20 compiler, Eigen, and Git. On Linux, install BLAS and LAPACK development packages as well. Follow Geolio's build instructions to build Geogram including `geogram_gfx` and set `GEOGRAM_DIR` to the Geogram source directory.
 
-Check out Geolio with its submodules in `../geolio` and [libigl](https://github.com/libigl/libigl) in `../libigl`. For other locations, pass `-DGEOLIO_DIR=/path/to/geolio` and `-DLIBIGL_DIR=/path/to/libigl` when configuring. Geolio also supports an installed libigl package.
+Check out Geolio with its submodules in `../geolio`, or pass `-DGEOLIO_DIR=/path/to/geolio`. CI pins Geolio revision `895750ee44a49329729043eb8fd659f1b085ae64` with the refactored MIQ and OptimizedMIQ APIs. This revision no longer requires a separate libigl checkout.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ./build/bin/MIQ --help
+./build/bin/OptimizedMIQ --help
 ```
 
-With a multi-configuration generator, look for the executable in `build/bin/Release`.
+With a multi-configuration generator, look for both executables in `build/bin/Release`.
 
 The CLI links to `Geolio::geolio`. CMake loads Geolio's dependencies and library with `GEOLIO_ENABLE_COMISO=ON` and skips Geolio's applications. Geolio fetches its pinned CoMISo revision during configuration. For offline builds, set `-DFETCHCONTENT_SOURCE_DIR_COMISO=/path/to/CoMISo` to a matching checkout named `CoMISo`.
 
 ## Usage
 
-Compute a cross field and parameterize the included Fandisk model (12,946 triangles).
+Compute a 4-RoSy field on Fandisk (12,946 triangles) and save both outputs. Reuse the field with the optimized solver at the same scale.
 
 ```sh
-./build/bin/MIQ --in-mesh data/fandisk.geogram --out-mesh build --out-cross build
+./build/bin/MIQ -i data/fandisk.geogram -o build --out-cross build
+./build/bin/OptimizedMIQ -i data/fandisk.geogram -f build/fandisk_miq.fra -o build
 ```
 
-Reuse the saved field with a different grid scale.
+For integer seam translations without boundary alignment, use the grid mode.
 
 ```sh
 ./build/bin/MIQ --in-mesh data/fandisk.geogram --in-cross build/fandisk_miq.fra \
-  -s 40 --out-mesh build/fandisk_s40.obj
+  --mode grid --align-singular-vertices -s 40 --out-mesh build/fandisk_s40.obj
 ```
+
+### Mesh and cross field
 
 | Option | Behavior |
 | --- | --- |
-| `--in-mesh`, `--i-mesh` | Required surface mesh. Polygonal faces are triangulated before solving. |
-| `--in-cross`, `--i-cross` | Optional FRA field in triangle order. Use one row per triangle with two XYZ directions per row. Omit to compute a 4-RoSy field. |
-| `--scale`, `-s` | Positive gradient scale. Larger values produce a finer grid. Default is 30. |
-| `--snap-bdy`, `--relax-bdy` | Align open boundaries to the integer grid by default. Use `--relax-bdy` to disable alignment. |
-| `--snap-feature` | For 3D meshes, constrain edges with an interior dihedral angle below the specified angle in degrees. The default of 180 disables feature detection. |
-| `--out-mesh`, `--o-mesh` | Save the parameterized mesh. Use a format that supports per-corner UVs, such as OBJ. |
-| `--out-cross`, `--o-cross` | Save the cross field as two XYZ vectors per triangle. |
+| `-i`, `--in-mesh`, `--i-mesh` | Required nonempty, consistently oriented 2D or 3D manifold surface. Polygonal faces are triangulated before solving. |
+| `-f`, `--in-cross`, `--i-cross`, `--in-fra` | Optional FRA in post-triangulation face order. Supply one row per triangle with at least two XYZ axes. MIQ uses the first two. Without a file, Geolio computes a 4-RoSy field constrained by sharp features or the first edge of face zero. |
+| `-o`, `--out`, `--out-mesh`, `--o-mesh` | Save the mesh with per-corner `tex_coord` pairs. Choose a format supporting UVs, such as OBJ. |
+| `--out-cross`, `--o-cross` | Save the field before matching as six numbers per triangle in U.x U.y U.z V.x V.y V.z order. |
 
-Each output is optional. Pass a file path or an existing directory. For directory outputs, MIQ appends `_miq.obj` or `_miq.fra` to the input mesh stem.
+Both outputs are optional. An existing directory or a path ending in a directory separator uses the input stem plus `_miq` or `_optimized_miq` and the extension `.obj` or `.fra`. Explicit filenames are used as supplied. Missing parent directories are created. Outputs must be distinct from the inputs and each other.
+
+### Constraints and rounding
+
+| `--mode` | Seam translations | Boundary edges | Interior singular vertices |
+| --- | --- | --- | --- |
+| `seamless` | Real | Optional alignment | Optional snapping |
+| `grid` | Integer | Optional alignment | Optional snapping |
+| `igm` (default) | Integer | Integer grid lines | Integer grid points |
+
+In `seamless` and `grid`, use `--align-boundary` to hold U or V constant along each boundary edge, allowing fractional values. Use `--align-singular-vertices` to snap both coordinates of interior singularities. These flags affect UVs only. The legacy `--snap-bdy` selects `igm` and `--relax-bdy` selects `grid` with singular snapping. Use these shortcuts without `--mode`. Unlike the old implementation, boundary snapping alone no longer constrains automatic field generation.
+
+| Option | Default | Behavior |
+| --- | --- | --- |
+| `-s`, `--scale` | 30 | Positive finite multiplier divided by the bounding-box diagonal. Larger values produce a finer grid. |
+| `--snap-feature` | 180 | Interior dihedral threshold in degrees from 0 to 180. Snap sharper 3D edges to integer lines in all modes. 180 disables detection. |
+| `--round-vertices` | None | Space-separated zero-based vertex indices to snap to integer UVs in all modes. |
+| `--max-stiffening-iters`, `--stiffening-iterations` | 5 | Nonnegative solve pass limit including the initial solve. 0 and 1 skip stiffening. |
+| `--local-iterations` | 5 | Nonnegative local CoMISo rounding iteration count. |
+| `--direct-rounding` | Off | Round integer variables simultaneously. |
+| `--repair-iterations` | 30 | OptimizedMIQ only. Nonnegative limit on nonlinear steps. Zero disables repair. |
+| `--distortion-weight` | 0.1 | OptimizedMIQ only. Finite nonnegative dimensionless symmetric Dirichlet weight. Zero disables repair. |
+
+### Checking the result
+
+Both commands report flipped and flat triangle counts, the minimum signed UV-to-surface area ratio and the RMS and maximum normalized stretch errors. RMS is area-weighted. The CLI returns a nonzero status for invalid inputs, solver exceptions and file errors reported by Geolio or Geogram. Remaining flips or collapses produce a warning and the map is still saved. Integer fitting can reintroduce defects after optimization. Even positive local areas cannot rule out global overlap.
+
+### References
+
+- David Bommes, Henrik Zimmer and Leif Kobbelt. [Mixed-Integer Quadrangulation](https://doi.org/10.1145/1531326.1531383). ACM Transactions on Graphics 28(3), Article 77, 2009.
+- H. Brückler, David Bommes and Marcel Campen. [Volume Parametrization Quantization for Hexahedral Meshing](https://doi.org/10.1145/3528223.3530123). ACM Transactions on Graphics 41(4), Article 60, 2022. Geolio adapts the constraint classes in Fig. 2 to surfaces.
+- Heng Liu and David Bommes. [Locally Meshable Frame Fields](https://doi.org/10.1145/3592457). ACM Transactions on Graphics 42(4), Article 112, pp. 1–20, 2023. OptimizedMIQ adapts the AlgoHex repair approach to triangle charts.

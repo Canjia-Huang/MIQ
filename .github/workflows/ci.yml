@@ -34,17 +34,9 @@ jobs:
         uses: actions/checkout@v6
         with:
           repository: Canjia-Huang/geolio
-          ref: 10c932b012db58d34bfca09e85defd8fb345c22d
+          ref: 895750ee44a49329729043eb8fd659f1b085ae64
           path: geolio
           submodules: recursive
-          persist-credentials: false
-
-      - name: Check out libigl
-        uses: actions/checkout@v6
-        with:
-          repository: libigl/libigl
-          ref: b41f1944a703653ae0da81e6588650ba14c270ea
-          path: libigl
           persist-credentials: false
 
       - name: Check out Geogram

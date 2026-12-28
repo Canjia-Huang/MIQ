@@ -5,7 +5,8 @@ file(MAKE_DIRECTORY "${output}")
 set(field "${output}/fandisk_miq.fra")
 set(first "${output}/fandisk_miq.obj")
 set(second "${output}/reloaded.obj")
-file(REMOVE "${field}" "${first}" "${second}")
+set(optimized "${output}/fandisk_optimized_miq.obj")
+file(REMOVE "${field}" "${first}" "${second}" "${optimized}")
 
 execute_process(
     COMMAND "${CLI}" --in-mesh "${mesh}" --out-mesh "${output}" --out-cross "${output}"
@@ -21,7 +22,11 @@ execute_process(
     COMMAND "${CLI}" --in-mesh "${mesh}" --in-cross "${field}" -s 40 --out-mesh "${second}"
     COMMAND_ERROR_IS_FATAL ANY
 )
-foreach(obj IN ITEMS "${first}" "${second}")
+execute_process(
+    COMMAND "${OPTIMIZED}" -i "${mesh}" -f "${field}" -o "${output}"
+    COMMAND_ERROR_IS_FATAL ANY
+)
+foreach(obj IN ITEMS "${first}" "${second}" "${optimized}")
     file(STRINGS "${obj}" uv REGEX "^vt [-+0-9.eE]+ [-+0-9.eE]+")
     file(STRINGS "${obj}" faces REGEX "^f [0-9]+/[0-9]+ [0-9]+/[0-9]+ [0-9]+/[0-9]+")
     list(LENGTH faces count)

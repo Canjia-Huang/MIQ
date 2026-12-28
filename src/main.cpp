@@ -4,250 +4,201 @@
 //
 #include <cmath>
 #include <filesystem>
+#include <iostream>
+#include <numbers>
+#include <stdexcept>
 #include <string>
 #include <vector>
+
 #include <CLI/CLI.hpp>
 #include <geogram/basic/command_line_args.h>
-#include <geogram/mesh/mesh.h>
 #include <geogram/mesh/mesh_repair.h>
-#include <geolio/common/config.h>
-#include <geolio/common/log.h>
-#include <geolio/common/parse_filepath.h>
+#include <geolio/MIQ/optimized_miq.h>
 #include <geolio/io/fra_io.h>
-#include <geolio/MIQ/miq.h>
 
-using namespace geolio;
+namespace fs = std::filesystem;
+using MIQ = geolio::MixedIntegerQuadrangulation;
 
-const std::string APP_NAME = "MIQ";
+#ifdef USE_OPTIMIZED_MIQ
+constexpr auto program = "OptimizedMIQ";
+constexpr auto suffix = "_optimized_miq";
+#else
+constexpr auto program = "MIQ";
+constexpr auto suffix = "_miq";
+#endif
 
-int main(int argc, char* argv[]) {
-    /*== Initialize ================================================================================================ */
+static fs::path output_path(fs::path path, const fs::path& input, const char* extension) {
+    if (!path.empty() && (fs::is_directory(path) || !path.has_filename()))
+        path /= input.stem().string() + suffix + extension;
+    return path;
+}
 
-    /* Init spdlog */
-    spdlog::set_level(spdlog::level::trace);
+static bool same_file(const fs::path& a, const fs::path& b) {
+    if (a.empty() || b.empty())
+        return false;
+    if (fs::exists(a) && fs::exists(b))
+        return fs::equivalent(a, b);
+    return fs::weakly_canonical(fs::absolute(a)) == fs::weakly_canonical(fs::absolute(b));
+}
 
-    /* Init Geogram */
+static void add_features(MIQ& solver, const GEO::Mesh& mesh, double angle) {
+    if (mesh.vertices.dimension() != 3) {
+        std::cerr << "Warning: skipping sharp feature detection on a 2D mesh.\n";
+        return;
+    }
+    const double threshold = (180 - angle) * std::numbers::pi / 180;
+    std::vector<GEO::vec3> normals(mesh.facets.nb());
+    for (auto f : mesh.facets)
+        normals[f] = GEO::Geom::triangle_normal(mesh.facets.point(f, 0), mesh.facets.point(f, 1),
+                                                mesh.facets.point(f, 2));
+    for (auto f : mesh.facets) {
+        for (GEO::index_t edge = 0; edge < 3; ++edge) {
+            const auto neighbor = mesh.facets.adjacent(f, edge);
+            // Visit each interior edge once, in the original facet order.
+            if (neighbor != GEO::NO_FACET && f < neighbor &&
+                GEO::Geom::angle(normals[f], normals[neighbor]) > threshold)
+                solver.hard_features.push_back({f, edge});
+        }
+    }
+    std::cout << "Sharp feature edges: " << solver.hard_features.size() << '\n';
+}
+
+int main(int argc, char** argv) try {
+    CLI::App app{"Compute per-corner surface UVs using Geolio " + std::string(program) + "."};
+    argv = app.ensure_utf8(argv);
+    std::string input, field, output, field_output, mode = "igm";
+    double scale = 30, angle = 180;
+    bool boundary = false, singular = false, snap = false, relax = false, direct = false;
+    int passes = 5, local = 5;
+    std::vector<GEO::index_t> vertices;
+    app.add_option("-i,--in-mesh,--i-mesh", input, "Surface mesh")->required()->check(CLI::ExistingFile);
+    app.add_option("-f,--in-cross,--i-cross,--in-fra", field, "FRA per triangle (default: compute 4-RoSy)")
+        ->check(CLI::ExistingFile);
+    app.add_option("-o,--out,--out-mesh,--o-mesh", output, "Textured mesh file or directory");
+    app.add_option("--out-cross,--o-cross", field_output, "FRA file or directory");
+    app.add_option("-s,--scale", scale, "Positive gradient multiplier relative to the bounding-box diagonal")
+        ->capture_default_str();
+    app.add_option("--mode", mode, "Parameterization constraints")
+        ->check(CLI::IsMember({"seamless", "grid", "igm"}))->capture_default_str();
+    app.add_flag("--align-boundary", boundary, "Keep U or V constant on each boundary edge (integer in igm)");
+    app.add_flag("--align-singular-vertices", singular, "Snap interior singular vertices (always on in igm)");
+    app.add_flag("--snap-bdy", snap, "Legacy shortcut for --mode igm")->excludes("--mode");
+    app.add_flag("--relax-bdy", relax, "Legacy shortcut for --mode grid --align-singular-vertices")
+        ->excludes("--mode")->excludes("--snap-bdy")->excludes("--align-boundary");
+    app.add_option("--snap-feature", angle, "Snap 3D interior edges below this dihedral angle in degrees (180 disables)")
+        ->capture_default_str();
+    app.add_option("--round-vertices", vertices, "Zero-based vertex indices to snap to integer UVs");
+    app.add_option("--max-stiffening-iters,--stiffening-iterations", passes, "Solve passes (0 or 1 skips stiffening)")
+        ->check(CLI::NonNegativeNumber)->capture_default_str();
+    app.add_option("--local-iterations", local, "Local CoMISo rounding iterations")
+        ->check(CLI::NonNegativeNumber)->capture_default_str();
+    app.add_flag("--direct-rounding", direct, "Round integer variables simultaneously");
+#ifdef USE_OPTIMIZED_MIQ
+    int repair = 30;
+    double weight = 0.1;
+    app.add_option("--repair-iterations", repair, "Maximum nonlinear steps (0 disables repair)")
+        ->check(CLI::NonNegativeNumber)->capture_default_str();
+    app.add_option("--distortion-weight", weight, "Symmetric Dirichlet weight (0 disables repair)")
+        ->capture_default_str();
+#endif
+    CLI11_PARSE(app, argc, argv);
+
+    if (!std::isfinite(scale) || scale <= 0)
+        throw std::invalid_argument("Scale must be finite and positive.");
+    if (!std::isfinite(angle) || angle < 0 || angle > 180)
+        throw std::invalid_argument("Feature angle must be between 0 and 180 degrees.");
+#ifdef USE_OPTIMIZED_MIQ
+    if (!std::isfinite(weight) || weight < 0)
+        throw std::invalid_argument("Distortion weight must be finite and nonnegative.");
+#endif
+    const auto obj = output_path(output, input, ".obj");
+    const auto fra = output_path(field_output, input, ".fra");
+    if (same_file(obj, input) || same_file(obj, field) || same_file(fra, input) || same_file(fra, field) ||
+        same_file(obj, fra))
+        throw std::invalid_argument("Outputs must be distinct from each other and from the inputs.");
+
     GEO::initialize(GEO::GEOGRAM_INSTALL_ALL);
     GEO::CmdLine::import_arg_group("standard");
     GEO::CmdLine::import_arg_group("algo");
-
-    std::string in_mesh_filepath;
-    std::string in_cross_filepath;
-    std::string out_mesh_filepath;
-    std::string out_cross_filepath;
-    double scale = 30.0;
-    bool snap_boundary = true;
-    double snap_sharp_feature = 180;
-
-    /*== App ======================================================================================================= */
-    CLI::App app{APP_NAME};
-    argv = app.ensure_utf8(argv);
-
-    app.description(APP_NAME + " [" + get_configuration_description() + "]");
-    app.footer(CMDLINE_FOOTER);
-
-    app.add_option(
-        "--in-mesh,--i-mesh",
-        in_mesh_filepath,
-        "Input mesh file."
-        )->check(CLI::ExistingFile)->required();
-
-    app.add_option(
-        "--in-cross,--i-cross",
-        in_cross_filepath,
-        "(Optional) Input cross field file in FRA format. "
-        "If not specified, the nRosy field will be automatically computed (based on the libigl library)."
-        )->check(CLI::ExistingFile);
-
-    app.add_option(
-        "--out-mesh,--o-mesh",
-        out_mesh_filepath,
-        "Output mesh file; the format may need to support UV coordinates."
-        );
-
-    app.add_option(
-        "--out-cross,--o-cross",
-        out_cross_filepath,
-        "Output cross field file in FRA format."
-        );
-
-    app.add_option(
-        "--scale,-s",
-        scale,
-        "Global scaling factor for the gradient; controls quad resolution."
-        )->default_val(scale);
-
-    app.add_flag(
-        "--snap-bdy,!--relax-bdy",
-        snap_boundary,
-        "Specify whether the integer grid parameterization is aligned with the open boundary (if any)."
-        )->default_val(snap_boundary);
-
-    app.add_option(
-        "--snap-feature",
-        snap_sharp_feature,
-        "Specify the recognition angle for identifying the sharp features to which the parameterization is to be aligned. "
-        "(set to 180 if sharp features are not to be recognized, only for 3D surface mesh)"
-        )->default_val(snap_sharp_feature);
-
-    CLI11_PARSE(app, argc, argv);
-
-    if (!std::isfinite(scale) || scale <= 0.0) {
-        LOG::ERROR("Scale must be finite and positive.");
-        return EXIT_FAILURE;
-    }
-    if (!std::isfinite(snap_sharp_feature) || snap_sharp_feature < 0 || snap_sharp_feature > 180) {
-        LOG::ERROR("Feature angle must be between 0 and 180 degrees.");
-        return EXIT_FAILURE;
-    }
-
-    /* == Parse == */
-    const std::string model_name = get_filename(in_mesh_filepath);
-
-    if (!out_mesh_filepath.empty()) {
-        if (std::filesystem::is_directory(out_mesh_filepath))
-            out_mesh_filepath += "/" + model_name + "_miq.obj";
-    }
-    if (!out_cross_filepath.empty()) {
-        if (std::filesystem::is_directory(out_cross_filepath))
-            out_cross_filepath += "/" + model_name + "_miq.fra";
-    }
-
-    LOG::DEBUG("===== Parse parameters =====");
-    LOG::DEBUG("in_mesh_filepath: {}", in_mesh_filepath);
-    LOG::DEBUG("in_cross_filepath: {}", in_cross_filepath);
-    LOG::DEBUG("out_mesh_filepath: {}", out_mesh_filepath);
-    LOG::DEBUG("out_cross_filepath: {}", out_cross_filepath);
-    LOG::DEBUG("scale: {}", scale);
-    LOG::DEBUG("snap_to_boundary: {}", snap_boundary);
-    LOG::DEBUG("snap_sharp_feature: {}", snap_sharp_feature);
-    LOG::DEBUG("============================");
-
-    /*== Let's go! ================================================================================================= */
-    LOG::TRACE("Start {}!", APP_NAME);
-
-    /* Load mesh */
     GEO::Mesh mesh;
-    if (!mesh.load(in_mesh_filepath)) {
-        LOG::ERROR("Could not load mesh file: {}!", in_mesh_filepath);
-        return EXIT_FAILURE;
-    }
-    if (mesh.facets.nb() == 0) {
-        LOG::ERROR("There are no facets in the input mesh!");
-        return EXIT_FAILURE;
-    }
+    if (!mesh.load(input))
+        throw std::runtime_error("Cannot load " + input);
+    if (!mesh.facets.nb() || (mesh.vertices.dimension() != 2 && mesh.vertices.dimension() != 3))
+        throw std::invalid_argument("Expected a nonempty 2D or 3D surface mesh.");
+    mesh.vertices.set_double_precision();
     if (!mesh.facets.are_simplices()) {
-        LOG::WARN("The input mesh is not entirely a triangular mesh, so additional triangulation is required.");
+        std::cerr << "Warning: triangulating polygonal faces before matching the field.\n";
         GEO::mesh_repair(mesh, GEO::MESH_REPAIR_TRIANGULATE);
-
-        if (!mesh.facets.are_simplices()) {
-            LOG::ERROR("Triangulation failed!");
-            return EXIT_FAILURE;
-        }
+        if (!mesh.facets.nb() || !mesh.facets.are_simplices())
+            throw std::runtime_error("Triangulation failed.");
     }
-    LOG::INFO("Loaded mesh: #V: {}, #E: {}, #F: {}, #C: {}.", mesh.vertices.nb(), mesh.edges.nb(), mesh.facets.nb(), mesh.cells.nb());
+    mesh.facets.connect();
+    for (auto v : vertices)
+        if (v >= mesh.vertices.nb())
+            throw std::invalid_argument("Vertex index out of range: " + std::to_string(v));
 
-    /* Load cross */
-    GEO::index_t vectors_nb_per_facet = GEO::NO_INDEX;
-    std::vector<double> cross;
-    if (!in_cross_filepath.empty()) {
-        if (!fra_load(in_cross_filepath, vectors_nb_per_facet, cross)) {
-            LOG::ERROR("Could not load fra file: {}!", in_cross_filepath);
-            return EXIT_FAILURE;
-        }
+    auto& attributes = mesh.facet_corners.attributes();
+    GEO::Attribute<double> uv;
+    if (attributes.is_defined("tex_coord")) {
+        if (!GEO::Attribute<double>::is_defined(attributes, "tex_coord", 2))
+            throw std::invalid_argument("Incompatible facet corner tex_coord attribute.");
+        uv.bind(attributes, "tex_coord");
+    } else
+        uv.create_vector_attribute(attributes, "tex_coord", 2);
 
-        if (vectors_nb_per_facet == GEO::NO_INDEX || vectors_nb_per_facet == 0 ||
-            cross.size() / 3 != static_cast<std::size_t>(mesh.facets.nb()) * vectors_nb_per_facet) {
-            LOG::ERROR("Expected one cross field frame per triangle ({} frames).", mesh.facets.nb());
-            return EXIT_FAILURE;
-        }
-        LOG::INFO("Loaded cross: #F: {}, #N: {}.", mesh.facets.nb(), vectors_nb_per_facet);
+#ifdef USE_OPTIMIZED_MIQ
+    geolio::OptimizedMIQ solver(mesh, uv);
+    solver.repair_iterations = repair;
+    solver.distortion_weight = weight;
+#else
+    MIQ solver(mesh, uv);
+#endif
+    solver.scale = scale;
+    solver.mode = relax || mode == "grid" ? MIQ::Mode::GridAutomorphism :
+                  mode == "igm" ? MIQ::Mode::IntegerGridMap : MIQ::Mode::Seamless;
+    solver.align_boundary = boundary;
+    solver.align_singular_vertices = singular || relax;
+    solver.stiffening_iterations = passes;
+    solver.local_iterations = local;
+    solver.direct_rounding = direct;
+    solver.round_vertices = std::move(vertices);
+    if (angle < 180)
+        add_features(solver, mesh, angle);
+    if (!field.empty()) {
+        GEO::index_t axes;
+        std::vector<double> frames;
+        if (!geolio::fra_load(field, axes, frames) || axes == GEO::NO_INDEX || axes < 2 ||
+            frames.size() != std::size_t{3} * axes * mesh.facets.nb())
+            throw std::invalid_argument("Expected one FRA frame per triangle (" +
+                                        std::to_string(mesh.facets.nb()) + " frames).");
+        solver.initialize_cross_field(axes, frames.data());
     }
+    solver.compute();
+    const auto quality = solver.quality();
+    std::cout << "Triangles: " << mesh.facets.nb()
+              << "\nFlipped triangles: " << quality.flipped
+              << "\nFlat triangles: " << quality.flat
+              << "\nMinimum Jacobian determinant: " << quality.min_determinant
+              << "\nRMS stretch error: " << quality.rms_distortion
+              << "\nMaximum stretch error: " << quality.max_distortion << '\n';
 
-    /* Recognition sharp features */
-    std::vector<std::vector<int>> hard_features;
-    if (snap_sharp_feature < 180) {
-        if (mesh.vertices.dimension() > 2) {
-            const double limit_angle = M_PI - snap_sharp_feature*M_PI/180.0;
-
-            std::vector<GEO::vec3> mesh_f_normal(mesh.facets.nb());
-            for (const auto& f : mesh.facets)
-                mesh_f_normal[f] = GEO::Geom::triangle_normal(
-                    mesh.facets.point(f, 0),
-                    mesh.facets.point(f, 1),
-                    mesh.facets.point(f, 2));
-
-            std::vector<bool> added_fc(mesh.facet_corners.nb(), false);
-            for (const auto& f : mesh.facets) {
-                for (GEO::index_t lv = 0; lv < 3; ++lv) {
-                    if (added_fc[mesh.facets.corner(f, lv)])
-                        continue;
-
-                    if (const auto& nf = mesh.facets.adjacent(f, lv);
-                        nf != GEO::NO_FACET
-                        ) {
-                        const auto& f_normal = mesh_f_normal[f];
-                        const auto& nf_normal = mesh_f_normal[nf];
-                        if (const auto angle = GEO::Geom::angle(f_normal, nf_normal);
-                            angle > limit_angle
-                            ) { // sharp
-                            hard_features.push_back({static_cast<int>(f), static_cast<int>(lv)});
-
-                            added_fc[mesh.facets.corner(f, lv)] = true;
-                            const auto nlv = mesh.facets.find_vertex(nf, mesh.facets.vertex(f, (lv+1)%3));
-                            assert(nlv != GEO::NO_INDEX);
-                            added_fc[mesh.facets.corner(nf, nlv)] = true;
-                        }
-                    }
-                }
-            }
-
-            LOG::INFO("Recognition {} sharp feature edges.", hard_features.size());
-        }
-        else
-            LOG::WARN("The snap feature only supports 3D meshes; the current mesh is 2D, so it is skipped.");
+    for (const auto& path : {obj, fra})
+        if (path.has_parent_path())
+            fs::create_directories(path.parent_path());
+    if (!obj.empty()) {
+        if (!mesh.save(obj.string()))
+            throw std::runtime_error("Cannot save " + obj.string());
+        std::cout << "Saved " << obj.string() << '\n';
     }
-
-    /* MIQ */
-    GEO::Attribute<double> mesh_fc_uv;
-    { // bind uv attribute
-        mesh_fc_uv.bind_if_is_defined(mesh.facet_corners.attributes(), "tex_coord");
-        if (mesh_fc_uv.is_bound()) {
-            if (mesh_fc_uv.dimension() != 2)
-                mesh_fc_uv.destroy();
-        }
-        if (!mesh_fc_uv.is_bound())
-            mesh_fc_uv.create_vector_attribute(mesh.facet_corners.attributes(), "tex_coord", 2);
+    if (!fra.empty()) {
+        std::vector<double> frames;
+        solver.get_cross_field(frames);
+        if (!geolio::fra_save(fra.string(), 2, frames))
+            throw std::runtime_error("Cannot save " + fra.string());
+        std::cout << "Saved " << fra.string() << '\n';
     }
-
-    MixedIntegerQuadrangulation miq(mesh, mesh_fc_uv);
-    miq.scale = scale;
-    miq.hard_features = hard_features;
-    if (snap_boundary)
-        miq.set_snap_boundary();
-    if (!cross.empty())
-        miq.initialize_cross_field(vectors_nb_per_facet, cross.data());
-    miq.compute();
-
-    /* Output */
-    bool success = true;
-    if (!out_mesh_filepath.empty()) {
-        if (!mesh.save(out_mesh_filepath)) {
-            LOG::ERROR("Could not save mesh file: {}", out_mesh_filepath);
-            success = false;
-        } else
-            LOG::INFO("Saved mesh file: {}", out_mesh_filepath);
-    }
-    if (!out_cross_filepath.empty()) {
-        std::vector<double> out_cross;
-        miq.get_cross_field(out_cross);
-        if (!fra_save(out_cross_filepath, 2, out_cross)) {
-            LOG::ERROR("Could not save fra file: {}", out_cross_filepath);
-            success = false;
-        } else
-            LOG::INFO("Saved fra file: {}", out_cross_filepath);
-    }
-
-    LOG::TRACE("{} done!", APP_NAME);
-    return success ? EXIT_SUCCESS : EXIT_FAILURE;
+    return 0;
+} catch (const std::exception& error) {
+    std::cerr << program << ": " << error.what() << '\n';
+    return 1;
 }

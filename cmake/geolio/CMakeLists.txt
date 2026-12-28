@@ -1,5 +1,3 @@
-# Geolio's root project also registers its own MIQ executable.
-# Load only the library and its dependencies under their expected project name.
 project(Geolio LANGUAGES CXX)
 if(NOT EXISTS "${GEOLIO_DIR}/src/geolio/CMakeLists.txt")
     message(FATAL_ERROR "Set -DGEOLIO_DIR=/path/to/geolio to a Geolio source checkout")
